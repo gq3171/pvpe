@@ -1,0 +1,25 @@
+{
+  "name": "Demo 入门词库",
+  "words": [
+    { "en": "apple", "zh": "苹果" },
+    { "en": "school", "zh": "学校" },
+    { "en": "book", "zh": "书" },
+    { "en": "water", "zh": "水" },
+    { "en": "friend", "zh": "朋友" },
+    { "en": "happy", "zh": "开心的" },
+    { "en": "family", "zh": "家庭" },
+    { "en": "teacher", "zh": "老师" },
+    { "en": "student", "zh": "学生" },
+    { "en": "hello", "zh": "你好" },
+    { "en": "cat", "zh": "猫" },
+    { "en": "dog", "zh": "狗" },
+    { "en": "sun", "zh": "太阳" },
+    { "en": "moon", "zh": "月亮" },
+    { "en": "star", "zh": "星星" },
+    { "en": "red", "zh": "红色" },
+    { "en": "blue", "zh": "蓝色" },
+    { "en": "green", "zh": "绿色" },
+    { "en": "food", "zh": "食物" },
+    { "en": "music", "zh": "音乐" }
+  ]
+}

@@ -1,0 +1,6 @@
+/target
+# Large / proprietary local font copies — place your own CJK-capable font here:
+# assets/fonts/GameFont.ttf
+assets/fonts/GameFont.ttf
+assets/fonts/*.ttc
+

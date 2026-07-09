@@ -1,0 +1,34 @@
+[package]
+name = "pvpe"
+version = "0.1.0"
+edition = "2024"
+description = "Kids English vocabulary fighter — KOF-style word battle"
+
+[dependencies]
+# 0.15: better Metal compatibility on older Intel Macs than 0.19.
+# Features trimmed to 2D/UI — avoids heavy PBR compute pipelines.
+bevy = { version = "0.15", default-features = false, features = [
+    "bevy_asset",
+    "bevy_state",
+    "bevy_winit",
+    "bevy_window",
+    "bevy_ui",
+    "bevy_text",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_sprite",
+    "multi_threaded",
+    "png",
+    "x11",
+    "wayland",
+    "default_font",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.8"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
