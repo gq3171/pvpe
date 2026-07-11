@@ -12,9 +12,11 @@ mod net;
 
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
-use bevy::window::{PresentMode, Window, WindowPlugin, WindowResolution};
-use bevy::winit::WinitSettings;
+use bevy::window::{EnabledButtons, PresentMode, Window, WindowPlugin, WindowResolution};
+use bevy::winit::{UpdateMode, WinitSettings};
+use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::app::theme::{APP_TITLE, BG_DARK};
 use crate::app::{DESIGN_HEIGHT, DESIGN_WIDTH, GamePlugin};
@@ -25,12 +27,15 @@ fn main() {
     eprintln!("[pvpe] starting (lazy stage assets; BGM loads on demand)");
 
     App::new()
-        // Keep every focused screen continuous. Bevy UI derives `Interaction`
-        // from per-update edge states (`just_pressed` / `just_released`); switching
-        // menus to a reactive runner can batch those edges around Windows maximize
-        // and focus/resize event bursts. `game()` still throttles when unfocused,
-        // while FIFO below caps focused rendering at the display refresh rate.
-        .insert_resource(WinitSettings::game())
+        // A reactive 120 Hz runner wakes immediately for every window/input event,
+        // while also advancing game timers when the user is idle. Unlike Continuous
+        // + blocking vsync, it never keeps the Win32 event queue behind a surface
+        // presentation during maximize/restore. Use the same mode across focus
+        // transitions so a temporary focus loss cannot change runner semantics.
+        .insert_resource(WinitSettings {
+            focused_mode: UpdateMode::reactive(Duration::from_secs_f64(1.0 / 120.0)),
+            unfocused_mode: UpdateMode::reactive(Duration::from_secs_f64(1.0 / 120.0)),
+        })
         .insert_resource(ClearColor(BG_DARK))
         .add_plugins(
             DefaultPlugins
@@ -45,11 +50,25 @@ fn main() {
                             DESIGN_WIDTH as u32,
                             DESIGN_HEIGHT as u32,
                         ),
-                        resizable: true,
-                        // Bevy's cross-platform default prefers FifoRelaxed and falls back
-                        // to Fifo. This avoids the half-refresh-rate step-down that strict
-                        // Fifo can exhibit after a missed vblank on Windows.
-                        present_mode: PresentMode::AutoVsync,
+                        // Native maximize/live resize emits many intermediate physical
+                        // sizes on Windows, forcing a swapchain rebuild for each one.
+                        // The game exposes a single-step borderless fullscreen toggle
+                        // (menu, F11, or Alt+Enter) instead.
+                        resizable: false,
+                        enabled_buttons: EnabledButtons {
+                            maximize: false,
+                            ..default()
+                        },
+                        // Do not block the Win32 event thread on the compositor's next
+                        // vblank while the swapchain is being resized. Immediate is used
+                        // when supported, then Mailbox, with FIFO as the safe fallback.
+                        // The reactive runner above independently caps updates at 120 Hz.
+                        present_mode: PresentMode::AutoNoVsync,
+                        // Keep only one surface frame in flight. The default is two;
+                        // on Windows/DX12/Vulkan a resize then has to wait for queued
+                        // full-resolution frames before the swapchain can be rebuilt,
+                        // which makes maximize/restore appear frozen on high-DPI 4K.
+                        desired_maximum_frame_latency: NonZeroU32::new(1),
                         ..default()
                     }),
                     ..default()

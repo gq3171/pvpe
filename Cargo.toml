@@ -1,6 +1,6 @@
 [package]
 name = "pvpe"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Word King (单词王者) — kids English vocabulary fighter"
 

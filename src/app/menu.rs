@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
 use crate::app::audio::{SfxKind, SfxQueue};
+use crate::app::display_mode::{DisplayMode, toggle_fullscreen};
 use crate::app::resources::{
     GameFont, PlayMode, SelectedMode, SessionProfile, SessionStats, SessionWrongBook,
 };
@@ -9,6 +10,7 @@ use crate::app::theme::{
     ACCENT, APP_NAME_EN, APP_NAME_ZH, APP_TAGLINE, BUTTON, BUTTON_HOVER, BUTTON_OK, TEXT, TEXT_DIM,
     menu_button_node, root_node,
 };
+use bevy::window::PrimaryWindow;
 
 pub struct MenuPlugin;
 
@@ -20,6 +22,10 @@ impl Plugin for MenuPlugin {
                 Update,
                 (menu_button_interaction, handle_menu_actions).run_if(in_state(AppState::MainMenu)),
             );
+        app.add_systems(
+            Update,
+            sync_fullscreen_label.run_if(in_state(AppState::MainMenu)),
+        );
     }
 }
 
@@ -34,8 +40,12 @@ enum MenuAction {
     WordPacks,
     Voice,
     Profile,
+    Fullscreen,
     Quit,
 }
+
+#[derive(Component)]
+struct FullscreenButtonLabel;
 
 fn spawn_main_menu(
     mut commands: Commands,
@@ -43,6 +53,7 @@ fn spawn_main_menu(
     book: Res<SessionWrongBook>,
     profile: Res<SessionProfile>,
     stats: Res<SessionStats>,
+    display: Res<DisplayMode>,
 ) {
     let font = font.0.clone();
     let wrong_line = book.0.summary_line();
@@ -53,6 +64,7 @@ fn spawn_main_menu(
         // No full-screen BackgroundColor — ClearColor paints the backdrop (cheaper at 2K/4K).
         .spawn((MenuRoot, root_node()))
         .with_children(|parent| {
+            spawn_display_btn(parent, &font, display.is_fullscreen());
             parent.spawn((
                 Text::new(APP_NAME_ZH),
                 TextFont {
@@ -124,6 +136,59 @@ fn spawn_main_menu(
         });
 }
 
+fn spawn_display_btn(parent: &mut ChildSpawnerCommands<'_>, font: &Handle<Font>, fullscreen: bool) {
+    parent
+        .spawn((
+            Button,
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(16.0),
+                right: Val::Px(16.0),
+                width: Val::Px(190.0),
+                height: Val::Px(44.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(Val::Px(2.0)),
+                ..default()
+            },
+            BackgroundColor(BUTTON),
+            BorderColor::all(ACCENT),
+            MenuAction::Fullscreen,
+        ))
+        .with_children(|button| {
+            button.spawn((
+                FullscreenButtonLabel,
+                Text::new(fullscreen_label(fullscreen)),
+                TextFont {
+                    font: font.clone().into(),
+                    font_size: FontSize::Px(17.0),
+                    ..default()
+                },
+                TextColor(TEXT),
+            ));
+        });
+}
+
+fn fullscreen_label(fullscreen: bool) -> &'static str {
+    if fullscreen {
+        "恢复窗口  F11"
+    } else {
+        "全屏显示  F11"
+    }
+}
+
+fn sync_fullscreen_label(
+    display: Res<DisplayMode>,
+    mut labels: Query<&mut Text, With<FullscreenButtonLabel>>,
+) {
+    if !display.is_changed() {
+        return;
+    }
+    for mut text in &mut labels {
+        **text = fullscreen_label(display.is_fullscreen()).into();
+    }
+}
+
 fn spawn_btn(
     parent: &mut ChildSpawnerCommands<'_>,
     font: &Handle<Font>,
@@ -177,6 +242,8 @@ fn handle_menu_actions(
     mut mode: ResMut<SelectedMode>,
     mut exit: MessageWriter<AppExit>,
     mut sfx: ResMut<SfxQueue>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut display: ResMut<DisplayMode>,
     query: Query<(&Interaction, &MenuAction), (Changed<Interaction>, With<Button>)>,
 ) {
     for (interaction, action) in &query {
@@ -203,6 +270,11 @@ fn handle_menu_actions(
             }
             MenuAction::Profile => {
                 next.set(AppState::ProfileEdit);
+            }
+            MenuAction::Fullscreen => {
+                if let Ok(mut window) = windows.single_mut() {
+                    toggle_fullscreen(&mut window, &mut display);
+                }
             }
             MenuAction::Quit => {
                 exit.write(AppExit::Success);

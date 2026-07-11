@@ -23,6 +23,8 @@
 cargo run
 ```
 
+窗口默认使用固定尺寸，避免 Windows 原生最大化动画反复重建 GPU 交换链。可通过主菜单右上角按钮、`F11` 或 `Alt+Enter` 在窗口模式与无边框全屏之间切换。
+
 中文字体已随仓库提供：`assets/fonts/GameFont.ttf`。
 
 引擎：**Bevy 0.19**（2D/UI）。

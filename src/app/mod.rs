@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod battle_view;
 pub mod character_select;
+pub mod display_mode;
 pub mod fighters;
 pub mod lobby;
 pub mod menu;
@@ -27,6 +28,7 @@ use bevy::prelude::*;
 use crate::app::audio::{AudioPlugin, SfxQueue};
 use crate::app::battle_view::BattleViewPlugin;
 use crate::app::character_select::CharacterSelectPlugin;
+use crate::app::display_mode::DisplayModePlugin;
 use crate::app::lobby::LobbyPlugin;
 use crate::app::menu::MenuPlugin;
 use crate::app::pause::PausePlugin;
@@ -63,7 +65,7 @@ impl Plugin for GamePlugin {
             .init_resource::<SessionWrongBook>()
             .init_resource::<SfxQueue>()
             // Cameras first; window icon needs the primary window entity.
-            .add_plugins((PresentScalePlugin, WindowIconPlugin))
+            .add_plugins((PresentScalePlugin, WindowIconPlugin, DisplayModePlugin))
             .add_plugins((
                 AudioPlugin,
                 SpeechPlugin,
