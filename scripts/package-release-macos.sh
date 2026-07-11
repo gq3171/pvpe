@@ -8,7 +8,7 @@ VERSION="$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n 1)"
 ARCH="${PVPE_ARCH:-$(uname -m)}"
 case "$ARCH" in
   arm64|aarch64) ARCH_NAME="arm64" ;;
-  x86_64|amd64) ARCH_NAME="x64" ;;
+  x64|x86_64|amd64) ARCH_NAME="x64" ;;
   *) echo "unsupported macOS architecture: $ARCH" >&2; exit 1 ;;
 esac
 
