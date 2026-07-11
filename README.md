@@ -2,39 +2,54 @@
 
 面向儿童的英语单词对战：街机对战 UI + 整词拼写攻击。
 
-> **换机器继续开发？** 请先读 [`HANDOFF.md`](./HANDOFF.md)（环境、完成度、代码地图、打磨优先级）。
+> 开发与维护说明见 [`docs/architecture.md`](./docs/architecture.md)。
 
 ## 功能（已完成，打磨待做）
 
 | 功能 | 状态 |
 |------|------|
-| 单机闯关（5 关难度） | ✅ |
-| 词库 JSON 导入 | ✅ |
+| 单机闯关（20 关 · 4 世界 · 三档难度） | ✅ |
+| 词库 JSON 导入 / 词库管理界面 | ✅ |
 | 本局词量调节 | ✅ |
 | 整词 Enter 提交 / 连对连攻 | ✅ |
+| 错词本（持久化 + 浏览 + 错误强化） | ✅ |
+| 学习统计（局数 / 胜场 / 正确率 / 最高连击） | ✅ |
 | 局域网双人对决（Host–Guest，无中央服务器） | ✅ |
 | 美术 / 音效 / 动画打磨 | ⏳ 后续 |
 
 ## 运行
 
 ```bash
-# 中文字体（本地放置，不入库）
-cp "/System/Library/Fonts/Supplemental/Arial Unicode.ttf" assets/fonts/GameFont.ttf
-
 cargo run
 ```
 
-引擎：**Bevy 0.15**（2D/UI，兼容较老 Intel Mac）。
+中文字体已随仓库提供：`assets/fonts/GameFont.ttf`。
+
+引擎：**Bevy 0.19**（2D/UI）。
+
+### 语音（纯离线）
+
+使用 **Windows/macOS 本机语音包**，**不需要联网**，适合小朋友限制网络的环境。
+
+- 英文单词 → 自动选本机 **英语声**（如 Zira）
+- 中文喊招 → 自动选本机 **中文声**
+- 主菜单 → **语音音色** 可试听、切换
+
+若没有英语声：Windows 在“系统设置 → 时间和语言 → 语音”添加；macOS 在“系统设置 → 辅助功能 → 朗读内容”配置。
 
 ## 玩法
 
 ### 单机闯关
 
+设计说明见 [`docs/campaign_design.md`](./docs/campaign_design.md)。
+
 1. 主菜单 → **单机闯关**
-2. 选关卡（越往后电脑越快、词越多）
-3. 选词库 / 可微调词量 → 开始
+2. 选 **难度档**（轻松≈8 / 标准≈10 / 挑战≈12）与已解锁关卡
+   - 共 **4 世界 × 5 关 = 20 关**；通关解锁下一关（进度自动保存）
+3. 选角色 → 选词库 → 开始
+   - 关卡会按 **词长带** 过滤单词；同一局不重复，词少时自动缩短实际题量
 4. 看中文，输入英文，**Enter** 提交
-5. 通关后可进下一关
+5. 胜利可进下一关；失败可去错词本强化
 
 ### 双人对决（局域网）
 
@@ -44,9 +59,34 @@ cargo run
 3. 主机看到「已连接」后点 **主机：选词开打** → 选词库 → 开始
 4. 主机是 P1，客机是 P2；轮到谁谁输入
 
+联机由主机同步角色、血量、能量、超必杀和结构化判定事件；格挡挑战仅在单机启用。
+
 同机自测：开两个进程，客机连 `127.0.0.1:7600`。
 
 ## 词库格式
+
+### 推荐：TXT（家长友好）
+
+用记事本新建 `我的单词.txt`，**一行一组**：
+
+```text
+# 名称: 食物
+apple 苹果
+banana 香蕉
+ice cream | 冰淇淋
+```
+
+- 普通：`英文 中文`（中间空格）
+- 多词英文：`ice cream | 冰淇淋`（用 `|` 分隔）
+- 可选标题行：`# 名称: 食物`
+- 空行、`#` 注释会忽略
+
+主菜单 → **词库管理** → **导入 TXT / JSON…**
+导入后保存在用户数据目录的 `wordpacks/`（Windows：`%LOCALAPPDATA%\pvpe`；macOS：`~/Library/Application Support/pvpe`）。
+
+内置示例：`assets/wordpacks/example_txt_format.txt`。
+
+### 也支持 JSON
 
 `assets/wordpacks/*.json`：
 
@@ -59,10 +99,19 @@ cargo run
 }
 ```
 
+## 错词本
+
+- 对战中答错会自动记入错词本，并写入磁盘（Windows：`%LOCALAPPDATA%\pvpe\wrong_book.json`）
+- 主菜单 → **错词本**：浏览、单条删除、清空、进入错误强化
+- 错误强化：连对 2 次可移出；强化模式可短暂显示正确答案
+
 ## 测试
 
 ```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test
+cargo check --release
 ```
 
 ## 架构摘要
@@ -71,9 +120,10 @@ cargo test
 - `src/net`：TCP 主机权威，长度前缀 JSON，无中心服务器
 - `src/app`：Bevy 菜单 / 选关 / 大厅 / 战斗 UI
 
+详细边界、状态流和质量门禁见 [`docs/architecture.md`](./docs/architecture.md)。
+
 ## 后续打磨方向
 
 - 角色精灵与出招动画、音效
-- 大厅 UI 简化（少按钮、更清晰流程）
-- 词库管理界面、家长正确率统计
-- 可选公网中继
+- 更多角色原画与舞台内容
+- 可选公网中继（需要单独部署服务，不属于当前 LAN 客户端）

@@ -1,0 +1,25 @@
+{
+  "name": "动物乐园",
+  "words": [
+    { "en": "cat", "zh": "猫" },
+    { "en": "dog", "zh": "狗" },
+    { "en": "bird", "zh": "鸟" },
+    { "en": "fish", "zh": "鱼" },
+    { "en": "bear", "zh": "熊" },
+    { "en": "lion", "zh": "狮子" },
+    { "en": "tiger", "zh": "老虎" },
+    { "en": "panda", "zh": "熊猫" },
+    { "en": "rabbit", "zh": "兔子" },
+    { "en": "monkey", "zh": "猴子" },
+    { "en": "horse", "zh": "马" },
+    { "en": "duck", "zh": "鸭子" },
+    { "en": "pig", "zh": "猪" },
+    { "en": "cow", "zh": "牛" },
+    { "en": "sheep", "zh": "羊" },
+    { "en": "elephant", "zh": "大象" },
+    { "en": "snake", "zh": "蛇" },
+    { "en": "frog", "zh": "青蛙" },
+    { "en": "mouse", "zh": "老鼠" },
+    { "en": "fox", "zh": "狐狸" }
+  ]
+}

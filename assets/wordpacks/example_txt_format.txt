@@ -1,0 +1,13 @@
+# 名称: TXT示例
+# 一行一组：英文 + 空格 + 中文
+# 多个英文单词请用 | 分开，例如 ice cream | 冰淇淋
+
+apple 苹果
+banana 香蕉
+cat 猫
+dog 狗
+school 学校
+water 水
+friend 朋友
+ice cream | 冰淇淋
+good morning | 早上好

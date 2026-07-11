@@ -1,7 +1,8 @@
 use crate::core::{BattleSnapshot, Side};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Version 2 adds structured battle events and presentation state to snapshots.
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const DEFAULT_PORT: u16 = 7600;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,8 +27,10 @@ pub enum HostMsg {
     Lobby {
         status: String,
     },
-    /// Full public battle snapshot (no English answers).
-    Snapshot(BattleSnapshot),
+    /// Full host-authoritative battle snapshot. The English spelling is carried
+    /// for the offline learning/TTS experience; this is a friendly LAN protocol,
+    /// not an anti-cheat boundary.
+    Snapshot(Box<BattleSnapshot>),
     Error {
         message: String,
     },

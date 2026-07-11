@@ -1,13 +1,13 @@
 use crate::core::{BattleSnapshot, Side};
 use crate::net::protocol::{ClientMsg, HostMsg, PROTOCOL_VERSION};
-use crate::net::transport::{read_msg, write_msg};
+use crate::net::transport::{FrameReader, ReadStatus, write_msg};
 use std::io::{ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetRole {
@@ -21,10 +21,15 @@ pub enum NetRole {
 #[derive(Debug, Clone)]
 pub enum NetEvent {
     /// Peer connected (host side) or connection established (guest side).
-    Connected { peer_name: String },
-    Welcome { you_are: Side, host_name: String },
+    Connected {
+        peer_name: String,
+    },
+    Welcome {
+        you_are: Side,
+        host_name: String,
+    },
     LobbyStatus(String),
-    Snapshot(BattleSnapshot),
+    Snapshot(Box<BattleSnapshot>),
     /// Host only: guest submitted a word.
     GuestSubmit(String),
     Error(String),
@@ -37,7 +42,7 @@ pub enum NetCommand {
     /// Host: send lobby status string to guest.
     SendLobby(String),
     /// Host: push a battle snapshot.
-    SendSnapshot(BattleSnapshot),
+    SendSnapshot(Box<BattleSnapshot>),
     /// Guest: submit a word.
     SubmitWord(String),
     Shutdown,
@@ -49,18 +54,27 @@ pub struct NetHandle {
     events: Mutex<Receiver<NetEvent>>,
     commands: Sender<NetCommand>,
     shutdown: Arc<AtomicBool>,
+    disconnect_reported: AtomicBool,
 }
 
 impl NetHandle {
     pub fn try_recv(&self) -> Option<NetEvent> {
         let Ok(rx) = self.events.lock() else {
-            return Some(NetEvent::Disconnected);
+            return self.disconnected_once();
         };
         match rx.try_recv() {
+            Ok(NetEvent::Disconnected) => {
+                self.disconnect_reported.store(true, Ordering::SeqCst);
+                Some(NetEvent::Disconnected)
+            }
             Ok(e) => Some(e),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(NetEvent::Disconnected),
+            Err(TryRecvError::Disconnected) => self.disconnected_once(),
         }
+    }
+
+    fn disconnected_once(&self) -> Option<NetEvent> {
+        (!self.disconnect_reported.swap(true, Ordering::SeqCst)).then_some(NetEvent::Disconnected)
     }
 
     pub fn send(&self, cmd: NetCommand) {
@@ -83,14 +97,13 @@ impl Drop for NetHandle {
 /// List likely LAN IPv4 addresses for the host UI.
 pub fn local_ipv4_addrs() -> Vec<String> {
     let mut out = Vec::new();
-    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
-        if socket.connect("8.8.8.8:80").is_ok() {
-            if let Ok(addr) = socket.local_addr() {
-                let ip = addr.ip();
-                if !ip.is_loopback() {
-                    out.push(ip.to_string());
-                }
-            }
+    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0")
+        && socket.connect("8.8.8.8:80").is_ok()
+        && let Ok(addr) = socket.local_addr()
+    {
+        let ip = addr.ip();
+        if !ip.is_loopback() {
+            out.push(ip.to_string());
         }
     }
     out.push("127.0.0.1".into());
@@ -121,6 +134,7 @@ pub fn start_host(host_name: String, port: u16) -> Result<NetHandle, String> {
         events: Mutex::new(ev_rx),
         commands: cmd_tx,
         shutdown,
+        disconnect_reported: AtomicBool::new(false),
     })
 }
 
@@ -140,6 +154,7 @@ pub fn start_guest(addr: String, guest_name: String) -> Result<NetHandle, String
         events: Mutex::new(ev_rx),
         commands: cmd_tx,
         shutdown,
+        disconnect_reported: AtomicBool::new(false),
     })
 }
 
@@ -151,6 +166,7 @@ fn host_thread(
     shutdown: Arc<AtomicBool>,
 ) {
     let mut stream: Option<TcpStream> = None;
+    let mut reader = FrameReader::default();
 
     while !shutdown.load(Ordering::SeqCst) {
         if stream.is_none() {
@@ -160,11 +176,23 @@ fn host_thread(
                         let _ = ev_tx.send(NetEvent::Error(format!("socket error: {e}")));
                         continue;
                     }
-                    let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
                     let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
 
-                    match read_msg::<ClientMsg>(&mut s) {
-                        Ok(Some(ClientMsg::Hello { name, version })) => {
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    let mut hello_reader = FrameReader::default();
+                    let hello = loop {
+                        match hello_reader.poll::<ClientMsg, _>(&mut s) {
+                            Ok(ReadStatus::Message(msg)) => break Ok(msg),
+                            Ok(ReadStatus::Pending) if Instant::now() < deadline => continue,
+                            Ok(ReadStatus::Pending) => break Err("等待 Hello 超时".to_string()),
+                            Ok(ReadStatus::Closed) => break Err("连接在 Hello 前关闭".to_string()),
+                            Err(e) => break Err(format!("读取 Hello 失败: {e}")),
+                        }
+                    };
+
+                    match hello {
+                        Ok(ClientMsg::Hello { name, version }) => {
                             if version != PROTOCOL_VERSION {
                                 let _ = write_msg(
                                     &mut s,
@@ -190,9 +218,10 @@ fn host_thread(
                                 },
                             );
                             let _ = ev_tx.send(NetEvent::Connected { peer_name: name });
+                            reader = hello_reader;
                             stream = Some(s);
                         }
-                        Ok(Some(_)) => {
+                        Ok(_) => {
                             let _ = write_msg(
                                 &mut s,
                                 &HostMsg::Error {
@@ -200,9 +229,8 @@ fn host_thread(
                                 },
                             );
                         }
-                        Ok(None) => {}
                         Err(e) => {
-                            let _ = ev_tx.send(NetEvent::Error(format!("读取 Hello 失败: {e}")));
+                            let _ = ev_tx.send(NetEvent::Error(e));
                         }
                     }
                 }
@@ -223,19 +251,21 @@ fn host_thread(
                     break;
                 }
                 Ok(NetCommand::SendLobby(status)) => {
-                    if let Some(ref mut s) = stream {
-                        if write_msg(s, &HostMsg::Lobby { status }).is_err() {
-                            let _ = ev_tx.send(NetEvent::Disconnected);
-                            stream = None;
-                        }
+                    if let Some(ref mut s) = stream
+                        && write_msg(s, &HostMsg::Lobby { status }).is_err()
+                    {
+                        let _ = ev_tx.send(NetEvent::Disconnected);
+                        stream = None;
+                        reader = FrameReader::default();
                     }
                 }
                 Ok(NetCommand::SendSnapshot(snap)) => {
-                    if let Some(ref mut s) = stream {
-                        if write_msg(s, &HostMsg::Snapshot(snap)).is_err() {
-                            let _ = ev_tx.send(NetEvent::Disconnected);
-                            stream = None;
-                        }
+                    if let Some(ref mut s) = stream
+                        && write_msg(s, &HostMsg::Snapshot(snap)).is_err()
+                    {
+                        let _ = ev_tx.send(NetEvent::Disconnected);
+                        stream = None;
+                        reader = FrameReader::default();
                     }
                 }
                 Ok(NetCommand::SubmitWord(_)) => {}
@@ -248,19 +278,21 @@ fn host_thread(
         }
 
         if let Some(ref mut s) = stream {
-            match read_msg::<ClientMsg>(s) {
-                Ok(Some(ClientMsg::SubmitWord { text })) => {
+            match reader.poll::<ClientMsg, _>(s) {
+                Ok(ReadStatus::Message(ClientMsg::SubmitWord { text })) => {
                     let _ = ev_tx.send(NetEvent::GuestSubmit(text));
                 }
-                Ok(Some(ClientMsg::Hello { .. })) => {}
-                Ok(None) => {
+                Ok(ReadStatus::Message(ClientMsg::Hello { .. })) => {}
+                Ok(ReadStatus::Closed) => {
                     let _ = ev_tx.send(NetEvent::Disconnected);
                     stream = None;
+                    reader = FrameReader::default();
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {}
+                Ok(ReadStatus::Pending) => {}
                 Err(_) => {
                     let _ = ev_tx.send(NetEvent::Disconnected);
                     stream = None;
+                    reader = FrameReader::default();
                 }
             }
         } else {
@@ -290,6 +322,7 @@ fn guest_thread(
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut reader = FrameReader::default();
 
     if let Err(e) = write_msg(
         &mut stream,
@@ -324,31 +357,112 @@ fn guest_thread(
             }
         }
 
-        match read_msg::<HostMsg>(&mut stream) {
-            Ok(Some(HostMsg::Welcome { you_are, host_name })) => {
+        match reader.poll::<HostMsg, _>(&mut stream) {
+            Ok(ReadStatus::Message(HostMsg::Welcome { you_are, host_name })) => {
                 let _ = ev_tx.send(NetEvent::Connected {
                     peer_name: host_name.clone(),
                 });
                 let _ = ev_tx.send(NetEvent::Welcome { you_are, host_name });
             }
-            Ok(Some(HostMsg::Lobby { status })) => {
+            Ok(ReadStatus::Message(HostMsg::Lobby { status })) => {
                 let _ = ev_tx.send(NetEvent::LobbyStatus(status));
             }
-            Ok(Some(HostMsg::Snapshot(snap))) => {
+            Ok(ReadStatus::Message(HostMsg::Snapshot(snap))) => {
                 let _ = ev_tx.send(NetEvent::Snapshot(snap));
             }
-            Ok(Some(HostMsg::Error { message })) => {
+            Ok(ReadStatus::Message(HostMsg::Error { message })) => {
                 let _ = ev_tx.send(NetEvent::Error(message));
             }
-            Ok(Some(HostMsg::Disconnected)) | Ok(None) => {
+            Ok(ReadStatus::Message(HostMsg::Disconnected)) | Ok(ReadStatus::Closed) => {
                 let _ = ev_tx.send(NetEvent::Disconnected);
                 return;
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {}
+            Ok(ReadStatus::Pending) => {}
             Err(e) => {
                 let _ = ev_tx.send(NetEvent::Error(format!("读取失败: {e}")));
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handle_with_events(events: Receiver<NetEvent>) -> NetHandle {
+        let (commands, _command_rx) = mpsc::channel();
+        NetHandle {
+            role: NetRole::Guest,
+            events: Mutex::new(events),
+            commands,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            disconnect_reported: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn closed_event_channel_reports_disconnect_only_once() {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        let handle = handle_with_events(rx);
+
+        assert!(matches!(handle.try_recv(), Some(NetEvent::Disconnected)));
+        assert!(handle.try_recv().is_none());
+    }
+
+    #[test]
+    fn explicit_disconnect_is_not_repeated_when_channel_closes() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(NetEvent::Disconnected).unwrap();
+        drop(tx);
+        let handle = handle_with_events(rx);
+
+        assert!(matches!(handle.try_recv(), Some(NetEvent::Disconnected)));
+        assert!(handle.try_recv().is_none());
+    }
+
+    fn wait_for(handle: &NetHandle, predicate: impl Fn(&NetEvent) -> bool) -> NetEvent {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(event) = handle.try_recv()
+                && predicate(&event)
+            {
+                return event;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for network event"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn host_and_guest_exchange_commands_over_fragment_safe_transport() {
+        let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let host = start_host("Host".into(), port).unwrap();
+        let guest = start_guest(format!("127.0.0.1:{port}"), "Guest".into()).unwrap();
+
+        wait_for(&host, |event| matches!(event, NetEvent::Connected { .. }));
+        wait_for(&guest, |event| matches!(event, NetEvent::Connected { .. }));
+        wait_for(&guest, |event| matches!(event, NetEvent::Welcome { .. }));
+
+        host.send(NetCommand::SendLobby("ready".into()));
+        let lobby = wait_for(
+            &guest,
+            |event| matches!(event, NetEvent::LobbyStatus(status) if status == "ready"),
+        );
+        assert!(matches!(lobby, NetEvent::LobbyStatus(status) if status == "ready"));
+
+        guest.send(NetCommand::SubmitWord("apple".into()));
+        let submit = wait_for(&host, |event| matches!(event, NetEvent::GuestSubmit(_)));
+        assert!(matches!(submit, NetEvent::GuestSubmit(word) if word == "apple"));
+
+        guest.shutdown();
+        host.shutdown();
     }
 }

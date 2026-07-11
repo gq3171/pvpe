@@ -32,15 +32,28 @@ pub struct BattleConfig {
     pub word_count: usize,
     /// AI think time in milliseconds (single-player).
     pub ai_delay_ms: u64,
+    /// Chance the AI answers correctly (0.0–1.0). Kids-friendly default is not 100%.
+    pub ai_accuracy: f32,
+    /// Max consecutive correct answers the AI may keep before forced hand-off.
+    /// `1` = AI hits once then always returns the turn (recommended for children).
+    pub ai_max_chain: u32,
+    /// Damage the AI deals (can be lower than player damage for mercy).
+    pub ai_damage: i32,
+    /// Seconds the player has to type each word (urgency countdown).
+    pub input_limit_secs: f32,
 }
 
 impl Default for BattleConfig {
     fn default() -> Self {
         Self {
-            max_hp: 100,
-            damage: 20,
-            word_count: 5,
+            max_hp: 120,
+            damage: 16,
+            word_count: 8,
             ai_delay_ms: 1200,
+            ai_accuracy: 0.55,
+            ai_max_chain: 1,
+            ai_damage: 12,
+            input_limit_secs: 12.0,
         }
     }
 }
@@ -51,7 +64,7 @@ pub enum BattlePhase {
     Finished { winner: Side },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(dead_code)] // fields reserved for UI / net sync consumers
 pub enum BattleEvent {
     /// A new prompt is active for `side`.
@@ -67,9 +80,22 @@ pub enum BattleEvent {
     },
     Wrong {
         failed: Side,
+        /// Failed prompt (for offline wrong-book; never put into guest-facing text).
+        en: String,
+        zh: String,
     },
     Finished {
         winner: Side,
+    },
+    /// Presentation-layer super result, synchronized to a LAN guest.
+    Super {
+        attacker: Side,
+        correct: bool,
+        damage: i32,
+        target_hp: i32,
+        en: String,
+        zh: String,
+        finished: bool,
     },
 }
 
@@ -79,6 +105,8 @@ pub struct BattleState {
     pub p2_hp: i32,
     pub max_hp: i32,
     pub damage: i32,
+    /// Damage applied when the attacker is P2 (AI / guest). Defaults to `damage`.
+    pub p2_damage: i32,
     pub turn: Side,
     pub deck: VecDeque<WordEntry>,
     pub current: Option<WordEntry>,
@@ -100,8 +128,10 @@ impl BattleState {
         if words.is_empty() {
             return Err("词表为空".into());
         }
-        let n = config.word_count.max(1).min(words.len());
         let mut pool: Vec<WordEntry> = words.to_vec();
+        let mut seen = std::collections::HashSet::new();
+        pool.retain(|word| seen.insert(normalize_input(&word.en)));
+        let n = config.word_count.max(1).min(pool.len());
         let mut rng = rand::thread_rng();
         pool.shuffle(&mut rng);
         pool.truncate(n);
@@ -119,6 +149,7 @@ impl BattleState {
             p2_hp: config.max_hp,
             max_hp: config.max_hp,
             damage: config.damage.max(1),
+            p2_damage: config.ai_damage.max(1),
             turn: Side::P1,
             deck,
             current: Some(current),
@@ -127,6 +158,21 @@ impl BattleState {
             p2_name: p2_name.into(),
             words_in_deck,
         })
+    }
+
+    fn attack_damage(&self, attacker: Side) -> i32 {
+        match attacker {
+            Side::P1 => self.damage,
+            Side::P2 => self.p2_damage,
+        }
+    }
+
+    /// Hand the turn to the opponent without resolving a word (AI one-shot rule).
+    pub fn yield_turn(&mut self) {
+        if self.is_finished() {
+            return;
+        }
+        self.turn = self.turn.opponent();
     }
 
     pub fn is_finished(&self) -> bool {
@@ -159,7 +205,10 @@ impl BattleState {
     }
 
     pub fn blank_len(&self) -> usize {
-        self.current.as_ref().map(|w| w.en.chars().count()).unwrap_or(0)
+        self.current
+            .as_ref()
+            .map(|w| w.en.chars().count())
+            .unwrap_or(0)
     }
 
     pub fn current_answer(&self) -> Option<&str> {
@@ -186,11 +235,12 @@ impl BattleState {
         if normalized == answer {
             let attacker = self.turn;
             let target = attacker.opponent();
-            let new_hp = (self.hp(target) - self.damage).max(0);
+            let dmg = self.attack_damage(attacker);
+            let new_hp = (self.hp(target) - dmg).max(0);
             self.set_hp(target, new_hp);
             events.push(BattleEvent::Correct {
                 attacker,
-                damage: self.damage,
+                damage: dmg,
                 target_hp: new_hp,
             });
 
@@ -207,7 +257,13 @@ impl BattleState {
             events.push(self.prompt_event());
         } else {
             let failed = self.turn;
-            events.push(BattleEvent::Wrong { failed });
+            let en = answer.clone();
+            let zh = self
+                .current
+                .as_ref()
+                .map(|w| w.zh.clone())
+                .unwrap_or_default();
+            events.push(BattleEvent::Wrong { failed, en, zh });
             self.turn = failed.opponent();
 
             if !self.advance_prompt() {
@@ -254,8 +310,9 @@ impl BattleState {
         self.finish(winner)
     }
 
-    /// Public view for network sync (never includes the English answer).
-    pub fn snapshot(&self, feedback: &str) -> BattleSnapshot {
+    /// Public view for network sync.
+    /// English is included only for offline TTS on guest (not drawn on screen).
+    pub fn snapshot_with_events(&self, feedback: &str, events: &[BattleEvent]) -> BattleSnapshot {
         BattleSnapshot {
             p1_hp: self.p1_hp,
             p2_hp: self.p2_hp,
@@ -268,11 +325,23 @@ impl BattleState {
             p2_name: self.p2_name.clone(),
             finished: self.winner(),
             feedback: feedback.to_string(),
+            speak_en: self.current_answer().unwrap_or("").to_string(),
+            events: events.to_vec(),
+            p1_fighter: 0,
+            p2_fighter: 1,
+            p1_energy: 0.0,
+            p2_energy: 0.0,
+            energy_max: 50.0,
+            super_mode: false,
+            super_owner: None,
+            super_word: None,
+            input_limit: 12.0,
         }
     }
 }
 
-/// Guest-visible battle state (no English answers).
+/// Guest-visible battle state.
+/// `speak_en` is for TTS only — battle UI must not display it as a spoiler label.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BattleSnapshot {
     pub p1_hp: i32,
@@ -286,6 +355,43 @@ pub struct BattleSnapshot {
     pub p2_name: String,
     pub finished: Option<Side>,
     pub feedback: String,
+    /// English word for reading aloud (kids learning aid).
+    #[serde(default)]
+    pub speak_en: String,
+    /// Structured outcomes for this snapshot. Guests must not infer gameplay
+    /// state from localized feedback strings.
+    #[serde(default)]
+    pub events: Vec<BattleEvent>,
+    #[serde(default)]
+    pub p1_fighter: usize,
+    #[serde(default = "default_p2_fighter")]
+    pub p2_fighter: usize,
+    #[serde(default)]
+    pub p1_energy: f32,
+    #[serde(default)]
+    pub p2_energy: f32,
+    #[serde(default = "default_energy_max")]
+    pub energy_max: f32,
+    #[serde(default)]
+    pub super_mode: bool,
+    #[serde(default)]
+    pub super_owner: Option<Side>,
+    #[serde(default)]
+    pub super_word: Option<WordEntry>,
+    #[serde(default = "default_input_limit")]
+    pub input_limit: f32,
+}
+
+fn default_p2_fighter() -> usize {
+    1
+}
+
+fn default_energy_max() -> f32 {
+    50.0
+}
+
+fn default_input_limit() -> f32 {
+    12.0
 }
 
 impl BattleSnapshot {
@@ -347,6 +453,7 @@ mod tests {
             damage: 20,
             max_hp: 100,
             ai_delay_ms: 0,
+            ..BattleConfig::default()
         };
         let mut battle = BattleState::new(&cfg, &sample_words(), "You", "AI").unwrap();
         let answer = battle.current_answer().unwrap().to_string();
@@ -371,10 +478,14 @@ mod tests {
         let mut battle = BattleState::new(&cfg, &sample_words(), "You", "AI").unwrap();
         assert_eq!(battle.turn, Side::P1);
         let events = battle.submit("notaword");
-        assert!(events.iter().any(|e| matches!(e, BattleEvent::Wrong { .. })));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, BattleEvent::Wrong { en, .. } if !en.is_empty()))
+        );
         assert_eq!(battle.turn, Side::P2);
-        assert_eq!(battle.p1_hp, 100);
-        assert_eq!(battle.p2_hp, 100);
+        assert_eq!(battle.p1_hp, battle.max_hp);
+        assert_eq!(battle.p2_hp, battle.max_hp);
     }
 
     #[test]
@@ -384,11 +495,16 @@ mod tests {
             damage: 50,
             max_hp: 100,
             ai_delay_ms: 0,
+            ..BattleConfig::default()
         };
         let mut battle = BattleState::new(&cfg, &sample_words(), "A", "B").unwrap();
         let answer = battle.current_answer().unwrap().to_uppercase();
         let events = battle.submit(&answer);
-        assert!(events.iter().any(|e| matches!(e, BattleEvent::Correct { .. })));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, BattleEvent::Correct { .. }))
+        );
     }
 
     #[test]
@@ -398,6 +514,7 @@ mod tests {
             damage: 100,
             max_hp: 100,
             ai_delay_ms: 0,
+            ..BattleConfig::default()
         };
         let mut battle = BattleState::new(&cfg, &sample_words(), "A", "B").unwrap();
         let answer = battle.current_answer().unwrap().to_string();
@@ -416,5 +533,50 @@ mod tests {
         assert_eq!(blanks_display(3, ""), "_ _ _");
         assert_eq!(blanks_display(3, "ap"), "a p _");
         assert_eq!(blanks_display(3, "apple"), "a p p");
+    }
+
+    #[test]
+    fn snapshot_roundtrip_preserves_structured_events() {
+        let cfg = BattleConfig::default();
+        let battle = BattleState::new(&cfg, &sample_words(), "A", "B").unwrap();
+        let event = BattleEvent::Wrong {
+            failed: Side::P2,
+            en: "apple".into(),
+            zh: "苹果".into(),
+        };
+        let mut snapshot = battle.snapshot_with_events("答错了", std::slice::from_ref(&event));
+        snapshot.p1_fighter = 3;
+        snapshot.p2_fighter = 9;
+        snapshot.p2_energy = 42.0;
+
+        let json = serde_json::to_string(&snapshot).unwrap();
+        let decoded: BattleSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.events, [event]);
+        assert_eq!((decoded.p1_fighter, decoded.p2_fighter), (3, 9));
+        assert_eq!(decoded.p2_energy, 42.0);
+    }
+
+    #[test]
+    fn battle_deck_defensively_removes_duplicate_spellings() {
+        let cfg = BattleConfig {
+            word_count: 10,
+            ..BattleConfig::default()
+        };
+        let words = vec![
+            WordEntry {
+                en: "cat".into(),
+                zh: "猫".into(),
+            },
+            WordEntry {
+                en: "CAT".into(),
+                zh: "小猫".into(),
+            },
+            WordEntry {
+                en: "dog".into(),
+                zh: "狗".into(),
+            },
+        ];
+        let battle = BattleState::new(&cfg, &words, "A", "B").unwrap();
+        assert_eq!(battle.words_remaining(), 2);
     }
 }

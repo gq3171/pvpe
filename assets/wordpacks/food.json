@@ -1,0 +1,21 @@
+{
+  "name": "美食厨房",
+  "words": [
+    { "en": "apple", "zh": "苹果" },
+    { "en": "banana", "zh": "香蕉" },
+    { "en": "bread", "zh": "面包" },
+    { "en": "milk", "zh": "牛奶" },
+    { "en": "egg", "zh": "鸡蛋" },
+    { "en": "rice", "zh": "米饭" },
+    { "en": "cake", "zh": "蛋糕" },
+    { "en": "water", "zh": "水" },
+    { "en": "juice", "zh": "果汁" },
+    { "en": "meat", "zh": "肉" },
+    { "en": "fish", "zh": "鱼肉" },
+    { "en": "soup", "zh": "汤" },
+    { "en": "candy", "zh": "糖果" },
+    { "en": "ice", "zh": "冰" },
+    { "en": "tea", "zh": "茶" },
+    { "en": "noodle", "zh": "面条" }
+  ]
+}

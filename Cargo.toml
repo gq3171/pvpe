@@ -2,30 +2,39 @@
 name = "pvpe"
 version = "0.1.0"
 edition = "2024"
-description = "Kids English vocabulary fighter — KOF-style word battle"
+description = "Word King (单词王者) — kids English vocabulary fighter"
 
 [dependencies]
-# 0.15: better Metal compatibility on older Intel Macs than 0.19.
-# Features trimmed to 2D/UI — avoids heavy PBR compute pipelines.
-bevy = { version = "0.15", default-features = false, features = [
-    "bevy_asset",
-    "bevy_state",
-    "bevy_winit",
-    "bevy_window",
-    "bevy_ui",
-    "bevy_text",
-    "bevy_render",
-    "bevy_core_pipeline",
-    "bevy_sprite",
-    "multi_threaded",
-    "png",
-    "x11",
-    "wayland",
-    "default_font",
+# Current Bevy release. The high-level groups keep the dependency declaration
+# maintainable while excluding the unused 3D/PBR stack.
+bevy = { version = "0.19", default-features = false, features = [
+    "2d",
+    "ui",
+    "audio",
+    "mp3",
 ] }
+# wgpu-hal 29.0.4 currently mixes incompatible windows-rs ABIs on DX12.
+# Keep Bevy 0.19's Windows renderer on the compatible patch until upstream
+# publishes a fixed release; Cargo.lock alone is not enough after `cargo update`.
+wgpu-hal = "=29.0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand = "0.8"
+# Offline OS text-to-speech (Windows SAPI / WinRT — no network).
+tts = "0.26"
+# Native file picker for word-pack import (parent-friendly).
+# Windows/macOS use native dialogs and do not need rfd's Linux portal stack.
+# Disabling it also removes an unused vulnerable quick-xml dependency from the
+# release lockfile.
+rfd = { version = "0.15", default-features = false }
+# Load window icon RGBA from PNG.
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Direct access is only used for the native window icon bridge.
+winit = { version = "0.30", default-features = false }
+
+[target.'cfg(windows)'.build-dependencies]
+# Embed icon.ico into the .exe (desktop / taskbar / explorer).
+winresource = "0.1"
 
 [profile.dev]
 opt-level = 1

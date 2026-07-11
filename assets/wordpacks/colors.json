@@ -1,0 +1,17 @@
+{
+  "name": "颜色世界",
+  "words": [
+    { "en": "red", "zh": "红色" },
+    { "en": "blue", "zh": "蓝色" },
+    { "en": "green", "zh": "绿色" },
+    { "en": "yellow", "zh": "黄色" },
+    { "en": "black", "zh": "黑色" },
+    { "en": "white", "zh": "白色" },
+    { "en": "pink", "zh": "粉色" },
+    { "en": "purple", "zh": "紫色" },
+    { "en": "orange", "zh": "橙色" },
+    { "en": "brown", "zh": "棕色" },
+    { "en": "gray", "zh": "灰色" },
+    { "en": "gold", "zh": "金色" }
+  ]
+}

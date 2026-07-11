@@ -1,5 +1,12 @@
 use bevy::prelude::*;
 
+/// Product branding (keep in sync across UI + window title + docs).
+pub const APP_NAME_ZH: &str = "单词王者";
+pub const APP_NAME_EN: &str = "Word King";
+/// Window title / shortcut label.
+pub const APP_TITLE: &str = "单词王者 Word King";
+pub const APP_TAGLINE: &str = "儿童英语对战";
+
 pub const BG_DARK: Color = Color::srgb(0.08, 0.08, 0.14);
 pub const BG_PANEL: Color = Color::srgb(0.12, 0.12, 0.20);
 pub const ACCENT: Color = Color::srgb(0.95, 0.75, 0.20);
@@ -11,7 +18,13 @@ pub const TEXT: Color = Color::srgb(0.95, 0.95, 0.98);
 pub const TEXT_DIM: Color = Color::srgb(0.70, 0.70, 0.78);
 pub const BUTTON: Color = Color::srgb(0.22, 0.28, 0.45);
 pub const BUTTON_HOVER: Color = Color::srgb(0.32, 0.40, 0.62);
-pub const STAGE: Color = Color::srgb(0.16, 0.18, 0.28);
+pub const BUTTON_OK: Color = Color::srgb(0.18, 0.42, 0.28);
+/// Correct spell / positive feedback
+pub const FEEDBACK_OK: Color = Color::srgb(0.35, 0.95, 0.45);
+/// Wrong spell / negative feedback
+pub const FEEDBACK_BAD: Color = Color::srgb(1.0, 0.40, 0.40);
+/// Neutral / waiting feedback
+pub const FEEDBACK_INFO: Color = Color::srgb(0.85, 0.85, 0.55);
 
 pub fn root_node() -> Node {
     Node {

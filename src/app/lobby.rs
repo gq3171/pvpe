@@ -1,11 +1,15 @@
 use bevy::prelude::*;
 
-use crate::app::resources::{GameFont, NetSession, PlayMode, SelectedMode};
+use crate::app::resources::{
+    ActiveBattle, FeedbackTone, GameFont, NetSession, PlayMode, SelectedMode, SessionConfig,
+    SessionProfile,
+};
 use crate::app::states::AppState;
 use crate::app::theme::{
-    ACCENT, BG_DARK, BG_PANEL, BUTTON, BUTTON_HOVER, TEXT, TEXT_DIM, menu_button_node, root_node,
+    ACCENT, BG_PANEL, BUTTON, BUTTON_HOVER, BUTTON_OK, TEXT, TEXT_DIM, menu_button_node, root_node,
 };
-use crate::net::{local_ipv4_addrs, start_guest, start_host, NetEvent, DEFAULT_PORT};
+use crate::core::{BattleConfig, BattleState, Side, WordEntry};
+use crate::net::{DEFAULT_PORT, NetEvent, NetRole, local_ipv4_addrs, start_guest, start_host};
 
 pub struct LobbyPlugin;
 
@@ -21,6 +25,7 @@ impl Plugin for LobbyPlugin {
                     handle_lobby_actions,
                     poll_lobby_net,
                     refresh_lobby_labels,
+                    sync_lobby_visibility,
                 )
                     .run_if(in_state(AppState::Lobby)),
             )
@@ -62,6 +67,16 @@ impl Default for LobbyUiState {
     }
 }
 
+/// Which lobby sub-views a widget belongs to.
+#[derive(Component, Clone, Copy)]
+enum LobbyShow {
+    Choose,
+    Hosting,
+    Joining,
+    /// Visible only while host has a connected peer (fallback if auto-jump fails).
+    HostReady,
+}
+
 #[derive(Component)]
 struct LobbyRoot;
 
@@ -76,43 +91,57 @@ struct HostIpLabel;
 
 #[derive(Component, Clone, Copy)]
 enum LobbyAction {
+    /// Create room and start listening immediately.
     Host,
+    /// Enter join-address editing mode.
     Join,
-    StartHost,
+    /// Connect to host at join_addr.
     Connect,
-    AddrLeft,
-    AddrRight,
-    CharDel,
-    // digit/dot helpers via special buttons is clunky — use keyboard for join addr
     Back,
-    /// Host: after peer connected, go pick words.
+    /// Host: after peer connected, pick words (also auto-jumps on connect).
     HostPickWords,
 }
 
 #[derive(Component)]
 struct GuestWaitRoot;
 
-fn spawn_lobby(mut commands: Commands, font: Res<GameFont>, mut lobby: ResMut<LobbyUiState>) {
+fn spawn_lobby(
+    mut commands: Commands,
+    font: Res<GameFont>,
+    mut lobby: ResMut<LobbyUiState>,
+    net: Option<Res<NetSession>>,
+) {
+    let previous_status = lobby.status.clone();
     *lobby = LobbyUiState::default();
+    if let Some(session) = net {
+        lobby.status = session.status.clone();
+        lobby.mode = match session.handle.role {
+            NetRole::Host => LobbyMode::Hosting,
+            NetRole::Guest => LobbyMode::Joining,
+            NetRole::Offline => LobbyMode::Choose,
+        };
+    } else if !previous_status.is_empty() {
+        lobby.status = previous_status;
+    }
     let font_h = font.0.clone();
 
     commands
-        .spawn((LobbyRoot, root_node(), BackgroundColor(BG_DARK)))
+        .spawn((LobbyRoot, root_node()))
         .with_children(|parent| {
             parent.spawn((
                 Text::new("双人对决 · 局域网"),
                 TextFont {
-                    font: font_h.clone(),
-                    font_size: 36.0,
+                    font: font_h.clone().into(),
+                    font_size: FontSize::Px(36.0),
                     ..default()
                 },
                 TextColor(ACCENT),
             ));
             parent.spawn((
-                Text::new("无需服务器，一方创建房间，另一方输入 IP 加入"),
+                Text::new("一方创建房间，另一方输入 IP 加入 · 无需服务器"),
                 TextFont {
-                    font: font_h.clone(),
-                    font_size: 16.0,
+                    font: font_h.clone().into(),
+                    font_size: FontSize::Px(16.0),
                     ..default()
                 },
                 TextColor(TEXT_DIM),
@@ -126,79 +155,161 @@ fn spawn_lobby(mut commands: Commands, font: Res<GameFont>, mut lobby: ResMut<Lo
                         row_gap: Val::Px(10.0),
                         align_items: AlignItems::Center,
                         border: UiRect::all(Val::Px(2.0)),
-                        min_width: Val::Px(420.0),
+                        min_width: Val::Px(440.0),
                         ..default()
                     },
                     BackgroundColor(BG_PANEL),
-                    BorderColor(ACCENT),
+                    BorderColor::all(ACCENT),
                 ))
                 .with_children(|panel| {
                     panel.spawn((
                         LobbyStatusLabel,
                         Text::new("请选择：创建房间 或 加入房间"),
                         TextFont {
-                            font: font_h.clone(),
-                            font_size: 18.0,
+                            font: font_h.clone().into(),
+                            font_size: FontSize::Px(18.0),
                             ..default()
                         },
                         TextColor(TEXT),
                     ));
                     panel.spawn((
                         HostIpLabel,
+                        LobbyShow::Hosting,
                         Text::new(""),
                         TextFont {
-                            font: font_h.clone(),
-                            font_size: 16.0,
+                            font: font_h.clone().into(),
+                            font_size: FontSize::Px(16.0),
                             ..default()
                         },
                         TextColor(TEXT_DIM),
                     ));
                     panel.spawn((
                         JoinAddrLabel,
+                        LobbyShow::Joining,
                         Text::new(format!("加入地址：{}", lobby.join_addr)),
                         TextFont {
-                            font: font_h.clone(),
-                            font_size: 18.0,
+                            font: font_h.clone().into(),
+                            font_size: FontSize::Px(18.0),
                             ..default()
                         },
                         TextColor(TEXT),
                     ));
                 });
 
-            btn(parent, &font_h, "创建房间（主机）", LobbyAction::Host);
-            btn(parent, &font_h, "开始监听", LobbyAction::StartHost);
-            btn(parent, &font_h, "加入房间（客机）", LobbyAction::Join);
-            btn(parent, &font_h, "连接主机", LobbyAction::Connect);
-            btn(parent, &font_h, "主机：选词开打", LobbyAction::HostPickWords);
-            btn(parent, &font_h, "返回", LobbyAction::Back);
+            // Choose
+            btn(
+                parent,
+                &font_h,
+                "创建房间（自动监听）",
+                LobbyAction::Host,
+                LobbyShow::Choose,
+                false,
+            );
+            btn(
+                parent,
+                &font_h,
+                "加入房间",
+                LobbyAction::Join,
+                LobbyShow::Choose,
+                false,
+            );
 
+            // Hosting
             parent.spawn((
-                Text::new("加入时用键盘输入 IP:端口（Backspace 删除）"),
+                LobbyShow::Hosting,
+                Text::new("等待对手连接…连上后将自动进入选词"),
                 TextFont {
-                    font: font_h.clone(),
-                    font_size: 14.0,
+                    font: font_h.clone().into(),
+                    font_size: FontSize::Px(14.0),
                     ..default()
                 },
                 TextColor(TEXT_DIM),
             ));
+            btn(
+                parent,
+                &font_h,
+                "对手已到 · 选词开打",
+                LobbyAction::HostPickWords,
+                LobbyShow::HostReady,
+                true,
+            );
+
+            // Joining
+            parent.spawn((
+                LobbyShow::Joining,
+                Text::new("用键盘输入 IP:端口（数字 / . / :，Backspace 删除）"),
+                TextFont {
+                    font: font_h.clone().into(),
+                    font_size: FontSize::Px(14.0),
+                    ..default()
+                },
+                TextColor(TEXT_DIM),
+            ));
+            btn(
+                parent,
+                &font_h,
+                "连接主机",
+                LobbyAction::Connect,
+                LobbyShow::Joining,
+                true,
+            );
+
+            // Always
+            btn_plain(parent, &font_h, "返回", LobbyAction::Back);
         });
 }
 
-fn btn(parent: &mut ChildBuilder, font: &Handle<Font>, label: &str, action: LobbyAction) {
+fn btn(
+    parent: &mut ChildSpawnerCommands<'_>,
+    font: &Handle<Font>,
+    label: &str,
+    action: LobbyAction,
+    show: LobbyShow,
+    primary: bool,
+) {
+    let bg = if primary { BUTTON_OK } else { BUTTON };
+    parent
+        .spawn((
+            Button,
+            menu_button_node(),
+            BackgroundColor(bg),
+            BorderColor::all(ACCENT),
+            action,
+            show,
+        ))
+        .with_children(|b| {
+            b.spawn((
+                Text::new(label),
+                TextFont {
+                    font: font.clone().into(),
+                    font_size: FontSize::Px(20.0),
+                    ..default()
+                },
+                TextColor(TEXT),
+            ));
+        });
+}
+
+fn btn_plain(
+    parent: &mut ChildSpawnerCommands<'_>,
+    font: &Handle<Font>,
+    label: &str,
+    action: LobbyAction,
+) {
     parent
         .spawn((
             Button,
             menu_button_node(),
             BackgroundColor(BUTTON),
-            BorderColor(ACCENT),
+            BorderColor::all(ACCENT),
             action,
         ))
         .with_children(|b| {
             b.spawn((
                 Text::new(label),
                 TextFont {
-                    font: font.clone(),
-                    font_size: 20.0,
+                    font: font.clone().into(),
+                    font_size: FontSize::Px(20.0),
                     ..default()
                 },
                 TextColor(TEXT),
@@ -207,13 +318,44 @@ fn btn(parent: &mut ChildBuilder, font: &Handle<Font>, label: &str, action: Lobb
 }
 
 fn lobby_button_colors(
-    mut query: Query<(&Interaction, &mut BackgroundColor), (Changed<Interaction>, With<Button>)>,
+    mut query: Query<
+        (&Interaction, &mut BackgroundColor, Option<&LobbyAction>),
+        (Changed<Interaction>, With<Button>),
+    >,
 ) {
-    for (interaction, mut color) in &mut query {
+    for (interaction, mut color, action) in &mut query {
+        let primary = matches!(
+            action,
+            Some(LobbyAction::HostPickWords | LobbyAction::Connect)
+        );
+        let base = if primary { BUTTON_OK } else { BUTTON };
         *color = match *interaction {
             Interaction::Hovered | Interaction::Pressed => BackgroundColor(BUTTON_HOVER),
-            Interaction::None => BackgroundColor(BUTTON),
+            Interaction::None => BackgroundColor(base),
         };
+    }
+}
+
+fn sync_lobby_visibility(
+    lobby: Res<LobbyUiState>,
+    mut q: Query<(&LobbyShow, &mut Visibility, &mut Node)>,
+) {
+    for (show, mut vis, mut node) in &mut q {
+        let visible = match (lobby.mode, *show) {
+            (LobbyMode::Choose, LobbyShow::Choose) => true,
+            (LobbyMode::Hosting, LobbyShow::Hosting) => true,
+            (LobbyMode::Hosting, LobbyShow::HostReady) => lobby.host_ready,
+            (LobbyMode::Joining, LobbyShow::Joining) => true,
+            _ => false,
+        };
+        if visible {
+            *vis = Visibility::Visible;
+            // Re-join layout when relevant (avoids empty gaps while hidden).
+            node.display = Display::Flex;
+        } else {
+            *vis = Visibility::Hidden;
+            node.display = Display::None;
+        }
     }
 }
 
@@ -223,11 +365,12 @@ fn handle_lobby_actions(
     mut lobby: ResMut<LobbyUiState>,
     mut commands: Commands,
     net: Option<ResMut<NetSession>>,
+    profile: Res<SessionProfile>,
     keys: Res<ButtonInput<KeyCode>>,
     query: Query<(&Interaction, &LobbyAction), (Changed<Interaction>, With<Button>)>,
 ) {
-    // Keyboard for join address editing when joining
-    if lobby.mode == LobbyMode::Joining || lobby.mode == LobbyMode::Choose {
+    // Keyboard for join address when choosing or joining
+    if lobby.mode == LobbyMode::Joining {
         for key in keys.get_just_pressed() {
             match key {
                 KeyCode::Backspace => {
@@ -245,6 +388,16 @@ fn handle_lobby_actions(
                 KeyCode::Digit7 | KeyCode::Numpad7 => lobby.join_addr.push('7'),
                 KeyCode::Digit8 | KeyCode::Numpad8 => lobby.join_addr.push('8'),
                 KeyCode::Digit9 | KeyCode::Numpad9 => lobby.join_addr.push('9'),
+                KeyCode::Enter => {
+                    // Enter = connect when joining
+                    try_connect_guest(
+                        &mut lobby,
+                        &mut mode,
+                        &mut commands,
+                        net.as_deref(),
+                        &profile.0.display_label(),
+                    );
+                }
                 _ => {}
             }
         }
@@ -263,19 +416,13 @@ fn handle_lobby_actions(
                 next.set(AppState::MainMenu);
             }
             LobbyAction::Host => {
-                lobby.mode = LobbyMode::Hosting;
-                lobby.host_ips = local_ipv4_addrs();
-                lobby.status = format!(
-                    "将监听端口 {DEFAULT_PORT}。本机 IP：{}",
-                    lobby.host_ips.join(", ")
-                );
-            }
-            LobbyAction::StartHost => {
+                // Create + listen in one step.
                 if net.is_some() {
                     lobby.status = "已经在监听中".into();
                     continue;
                 }
-                match start_host("主机".into(), DEFAULT_PORT) {
+                lobby.host_ips = local_ipv4_addrs();
+                match start_host(profile.0.display_label(), DEFAULT_PORT) {
                     Ok(handle) => {
                         mode.play = PlayMode::MultiplayerHost;
                         commands.insert_resource(NetSession {
@@ -285,40 +432,38 @@ fn handle_lobby_actions(
                             battle_started: false,
                         });
                         lobby.mode = LobbyMode::Hosting;
-                        lobby.status = format!(
-                            "监听中。请对手输入：{}:{DEFAULT_PORT}",
-                            lobby.host_ips.first().cloned().unwrap_or_else(|| "127.0.0.1".into())
-                        );
+                        lobby.host_ready = false;
+                        let share = lobby
+                            .host_ips
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| "127.0.0.1".into());
+                        lobby.status = format!("已开始监听。请对手输入：{share}:{DEFAULT_PORT}");
                     }
-                    Err(e) => lobby.status = e,
+                    Err(e) => {
+                        lobby.status = e;
+                        lobby.mode = LobbyMode::Choose;
+                    }
                 }
             }
             LobbyAction::Join => {
                 lobby.mode = LobbyMode::Joining;
-                lobby.status = "输入主机 IP:端口，然后点「连接主机」".into();
+                lobby.status = "输入主机 IP:端口，然后点「连接主机」或按 Enter".into();
             }
             LobbyAction::Connect => {
-                if net.is_some() {
-                    lobby.status = "已在连接中".into();
-                    continue;
-                }
-                let addr = lobby.join_addr.trim().to_string();
-                match start_guest(addr.clone(), "客机".into()) {
-                    Ok(handle) => {
-                        mode.play = PlayMode::MultiplayerGuest;
-                        commands.insert_resource(NetSession {
-                            handle,
-                            peer_name: String::new(),
-                            status: format!("正在连接 {addr}…"),
-                            battle_started: false,
-                        });
-                        lobby.status = format!("正在连接 {addr}…");
-                    }
-                    Err(e) => lobby.status = e,
-                }
+                try_connect_guest(
+                    &mut lobby,
+                    &mut mode,
+                    &mut commands,
+                    net.as_deref(),
+                    &profile.0.display_label(),
+                );
             }
             LobbyAction::HostPickWords => {
-                let ready = net.as_ref().map(|n| !n.peer_name.is_empty()).unwrap_or(false);
+                let ready = net
+                    .as_ref()
+                    .map(|n| !n.peer_name.is_empty())
+                    .unwrap_or(false);
                 if ready {
                     mode.play = PlayMode::MultiplayerHost;
                     next.set(AppState::WordPackSelect);
@@ -326,14 +471,46 @@ fn handle_lobby_actions(
                     lobby.status = "需要先有对手连入，才能选词开打".into();
                 }
             }
-            LobbyAction::AddrLeft | LobbyAction::AddrRight | LobbyAction::CharDel => {}
         }
     }
 }
 
+fn try_connect_guest(
+    lobby: &mut LobbyUiState,
+    mode: &mut SelectedMode,
+    commands: &mut Commands,
+    net: Option<&NetSession>,
+    player_name: &str,
+) {
+    if net.is_some() {
+        lobby.status = "已在连接中".into();
+        return;
+    }
+    let addr = lobby.join_addr.trim().to_string();
+    if addr.is_empty() {
+        lobby.status = "请先输入主机地址".into();
+        return;
+    }
+    match start_guest(addr.clone(), player_name.to_string()) {
+        Ok(handle) => {
+            mode.play = PlayMode::MultiplayerGuest;
+            commands.insert_resource(NetSession {
+                handle,
+                peer_name: String::new(),
+                status: format!("正在连接 {addr}…"),
+                battle_started: false,
+            });
+            lobby.status = format!("正在连接 {addr}…");
+        }
+        Err(e) => lobby.status = e,
+    }
+}
+
 fn poll_lobby_net(
+    mut commands: Commands,
     mut lobby: ResMut<LobbyUiState>,
     mut next: ResMut<NextState<AppState>>,
+    mut mode: ResMut<SelectedMode>,
     mut net: Option<ResMut<NetSession>>,
 ) {
     let Some(ref mut session) = net else {
@@ -346,11 +523,20 @@ fn poll_lobby_net(
                 session.status = format!("已连接：{peer_name}");
                 lobby.status = session.status.clone();
                 lobby.host_ready = true;
-                if session.handle.role == crate::net::NetRole::Guest {
+                if session.handle.role == NetRole::Guest {
                     next.set(AppState::GuestWait);
+                } else {
+                    // Host: peer joined → go pick words immediately.
+                    mode.play = PlayMode::MultiplayerHost;
+                    next.set(AppState::WordPackSelect);
                 }
             }
-            NetEvent::Welcome { host_name, .. } => {
+            NetEvent::Welcome { you_are, host_name } => {
+                if you_are != Side::P2 {
+                    session.status = "主机分配了无效的玩家位置".into();
+                    lobby.status = session.status.clone();
+                    continue;
+                }
                 session.peer_name = host_name.clone();
                 session.status = format!("已加入 {host_name} 的房间");
                 lobby.status = session.status.clone();
@@ -366,7 +552,13 @@ fn poll_lobby_net(
             }
             NetEvent::Disconnected => {
                 session.status = "连接已断开".into();
+                session.peer_name.clear();
                 lobby.status = "连接已断开".into();
+                lobby.host_ready = false;
+                if session.handle.role == NetRole::Guest {
+                    lobby.mode = LobbyMode::Joining;
+                    commands.remove_resource::<NetSession>();
+                }
             }
             NetEvent::Snapshot(_) | NetEvent::GuestSubmit(_) => {
                 // Handled in battle / guest wait
@@ -378,9 +570,30 @@ fn poll_lobby_net(
 fn refresh_lobby_labels(
     lobby: Res<LobbyUiState>,
     net: Option<Res<NetSession>>,
-    mut status_q: Query<&mut Text, (With<LobbyStatusLabel>, Without<JoinAddrLabel>, Without<HostIpLabel>)>,
-    mut addr_q: Query<&mut Text, (With<JoinAddrLabel>, Without<LobbyStatusLabel>, Without<HostIpLabel>)>,
-    mut ip_q: Query<&mut Text, (With<HostIpLabel>, Without<LobbyStatusLabel>, Without<JoinAddrLabel>)>,
+    mut status_q: Query<
+        &mut Text,
+        (
+            With<LobbyStatusLabel>,
+            Without<JoinAddrLabel>,
+            Without<HostIpLabel>,
+        ),
+    >,
+    mut addr_q: Query<
+        &mut Text,
+        (
+            With<JoinAddrLabel>,
+            Without<LobbyStatusLabel>,
+            Without<HostIpLabel>,
+        ),
+    >,
+    mut ip_q: Query<
+        &mut Text,
+        (
+            With<HostIpLabel>,
+            Without<LobbyStatusLabel>,
+            Without<JoinAddrLabel>,
+        ),
+    >,
 ) {
     let status = net
         .as_ref()
@@ -388,19 +601,19 @@ fn refresh_lobby_labels(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| lobby.status.clone());
 
-    if let Ok(mut t) = status_q.get_single_mut() {
+    if let Ok(mut t) = status_q.single_mut() {
         **t = if status.is_empty() {
             "请选择：创建房间 或 加入房间".into()
         } else {
             status
         };
     }
-    if let Ok(mut t) = addr_q.get_single_mut() {
+    if let Ok(mut t) = addr_q.single_mut() {
         **t = format!("加入地址：{}", lobby.join_addr);
     }
-    if let Ok(mut t) = ip_q.get_single_mut() {
+    if let Ok(mut t) = ip_q.single_mut() {
         **t = format!(
-            "本机可分享：{}",
+            "分享给对手：{}",
             lobby
                 .host_ips
                 .iter()
@@ -413,7 +626,7 @@ fn refresh_lobby_labels(
 
 fn cleanup_lobby(mut commands: Commands, q: Query<Entity, With<LobbyRoot>>) {
     for e in &q {
-        commands.entity(e).despawn_recursive();
+        commands.entity(e).despawn();
     }
 }
 
@@ -424,13 +637,13 @@ fn spawn_guest_wait(mut commands: Commands, font: Res<GameFont>, net: Option<Res
         .unwrap_or_else(|| "等待主机开始对战…".into());
 
     commands
-        .spawn((GuestWaitRoot, root_node(), BackgroundColor(BG_DARK)))
+        .spawn((GuestWaitRoot, root_node()))
         .with_children(|parent| {
             parent.spawn((
                 Text::new("已加入房间"),
                 TextFont {
-                    font: font_h.clone(),
-                    font_size: 36.0,
+                    font: font_h.clone().into(),
+                    font_size: FontSize::Px(36.0),
                     ..default()
                 },
                 TextColor(ACCENT),
@@ -439,8 +652,8 @@ fn spawn_guest_wait(mut commands: Commands, font: Res<GameFont>, net: Option<Res
                 LobbyStatusLabel,
                 Text::new(status),
                 TextFont {
-                    font: font_h.clone(),
-                    font_size: 20.0,
+                    font: font_h.clone().into(),
+                    font_size: FontSize::Px(20.0),
                     ..default()
                 },
                 TextColor(TEXT),
@@ -448,13 +661,13 @@ fn spawn_guest_wait(mut commands: Commands, font: Res<GameFont>, net: Option<Res
             parent.spawn((
                 Text::new("请等待主机选择词库并开始"),
                 TextFont {
-                    font: font_h.clone(),
-                    font_size: 16.0,
+                    font: font_h.clone().into(),
+                    font_size: FontSize::Px(16.0),
                     ..default()
                 },
                 TextColor(TEXT_DIM),
             ));
-            btn(parent, &font_h, "断开返回", LobbyAction::Back);
+            btn_plain(parent, &font_h, "断开返回", LobbyAction::Back);
         });
 }
 
@@ -462,6 +675,8 @@ fn poll_guest_wait_net(
     mut commands: Commands,
     mut next: ResMut<NextState<AppState>>,
     mut net: Option<ResMut<NetSession>>,
+    mut config: ResMut<SessionConfig>,
+    mut lobby: ResMut<LobbyUiState>,
     mut status_q: Query<&mut Text, With<LobbyStatusLabel>>,
 ) {
     let Some(ref mut session) = net else {
@@ -471,17 +686,17 @@ fn poll_guest_wait_net(
         match ev {
             NetEvent::LobbyStatus(s) => {
                 session.status = s.clone();
-                if let Ok(mut t) = status_q.get_single_mut() {
+                if let Ok(mut t) = status_q.single_mut() {
                     **t = s;
                 }
             }
             NetEvent::Snapshot(snap) => {
-                // First snapshot starts the battle for guest.
-                use crate::app::resources::ActiveBattle;
-                use crate::core::{BattleConfig, BattleState, WordEntry};
-                use crate::net::NetRole;
-
-                // Placeholder state; UI reads guest_view.
+                let snap = *snap;
+                config.p1_fighter = snap.p1_fighter;
+                config.p2_fighter = snap.p2_fighter;
+                config.battle.max_hp = snap.max_hp;
+                config.battle.input_limit_secs = snap.input_limit.max(3.0);
+                // Placeholder core state; authoritative values come from guest_view.
                 let placeholder = BattleState::new(
                     &BattleConfig {
                         word_count: 1,
@@ -497,31 +712,73 @@ fn poll_guest_wait_net(
                 .expect("placeholder");
 
                 session.battle_started = true;
+                let speak_en = snap.speak_en.clone();
                 commands.insert_resource(ActiveBattle {
                     state: placeholder,
                     ai: None,
                     typed: String::new(),
                     feedback: snap.feedback.clone(),
                     feedback_timer: 0.0,
+                    feedback_tone: FeedbackTone::Info,
                     hit_flash: 0.0,
                     last_attacker: None,
-                    local_side: crate::core::Side::P2,
+                    combo: 0,
+                    max_combo: 0,
+                    stats_correct: 0,
+                    stats_wrong: 0,
+                    local_side: Side::P2,
                     net_role: NetRole::Guest,
-                    guest_view: Some(snap),
+                    guest_view: Some(snap.clone()),
+                    p1_pose_timer: 0.0,
+                    p2_pose_timer: 0.0,
+                    p1_pose: crate::app::resources::FighterPose::Idle,
+                    p2_pose: crate::app::resources::FighterPose::Idle,
+                    turn_pulse: 1.2,
+                    last_turn: None,
+                    speak_en,
+                    auto_spoken: String::new(),
+                    finish_delay: None,
+                    result_queued: false,
+                    p1_energy: snap.p1_energy,
+                    p2_energy: snap.p2_energy,
+                    energy_max: snap.energy_max.max(1.0),
+                    super_mode: snap.super_mode,
+                    super_owner: snap.super_owner,
+                    super_word: snap.super_word.clone(),
+                    super_flash: 0.0,
+                    screen_flash: 0.0,
+                    word_pool: Vec::new(),
+                    input_limit: snap.input_limit.max(3.0),
+                    input_timer: snap.input_limit.max(3.0),
+                    base_input_limit: snap.input_limit.max(3.0),
+                    last_hit_zone: None,
+                    guard_ready: false,
+                    block_window: None,
+                    hitstop: 0.0,
+                    pending_hitstop: 0.0,
+                    pending_hit_fx: None,
+                    pending_super_fx: None,
+                    p1_fighter: snap.p1_fighter,
+                    p2_fighter: snap.p2_fighter,
                 });
                 next.set(AppState::InBattle);
             }
             NetEvent::Error(e) => {
                 session.status = e.clone();
-                if let Ok(mut t) = status_q.get_single_mut() {
+                if let Ok(mut t) = status_q.single_mut() {
                     **t = e;
                 }
             }
             NetEvent::Disconnected => {
                 session.status = "主机已断开".into();
-                if let Ok(mut t) = status_q.get_single_mut() {
+                lobby.status = "主机已断开，请重新连接".into();
+                lobby.mode = LobbyMode::Joining;
+                if let Ok(mut t) = status_q.single_mut() {
                     **t = "主机已断开".into();
                 }
+                commands.remove_resource::<NetSession>();
+                next.set(AppState::Lobby);
+                return;
             }
             _ => {}
         }
@@ -548,6 +805,6 @@ fn guest_wait_back(
 
 fn cleanup_guest_wait(mut commands: Commands, q: Query<Entity, With<GuestWaitRoot>>) {
     for e in &q {
-        commands.entity(e).despawn_recursive();
+        commands.entity(e).despawn();
     }
 }
